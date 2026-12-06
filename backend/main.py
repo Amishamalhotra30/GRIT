@@ -1,3 +1,4 @@
+import os
 
 from pathlib import Path
 from threading import Lock
@@ -137,3 +138,57 @@ def run_experiment(experiment_id: str):
             ) from exc
     finally:
         run_lock.release()
+
+# --------------------------------------------------
+# Dataset scenes
+# --------------------------------------------------
+
+@app.get("/api/dataset/scenes")
+def list_dataset_scenes():
+    """
+    List local GraspNet scene folders.
+    """
+
+    dataset_root_value = os.getenv("GRASPNET_ROOT")
+
+    if not dataset_root_value:
+        return {
+            "status": "dataset_not_configured",
+            "dataset": "GraspNet-1Billion",
+            "count": 0,
+            "scenes": [],
+            "message": "Set GRASPNET_ROOT to your local GraspNet dataset directory.",
+        }
+
+    dataset_root = Path(dataset_root_value).expanduser()
+    scenes_dir = dataset_root / "scenes"
+
+    if not scenes_dir.is_dir():
+        return {
+            "status": "scenes_directory_not_found",
+            "dataset": "GraspNet-1Billion",
+            "count": 0,
+            "scenes": [],
+            "message": f"Scenes directory not found: {scenes_dir}",
+        }
+
+    scene_folders = sorted(
+        folder
+        for folder in scenes_dir.iterdir()
+        if folder.is_dir() and folder.name.startswith("scene_")
+    )
+
+    scenes = [
+        {
+            "id": folder.name,
+            "label": folder.name.replace("scene_", "Scene "),
+        }
+        for folder in scene_folders
+    ]
+
+    return {
+        "status": "ok",
+        "dataset": "GraspNet-1Billion",
+        "count": len(scenes),
+        "scenes": scenes,
+    }
