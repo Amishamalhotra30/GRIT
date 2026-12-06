@@ -1,6 +1,10 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import "./App.css";
+
+// ======================================================
+// TYPES
+// ======================================================
 
 type Page =
   | "Dataset Viewer"
@@ -11,11 +15,48 @@ type Page =
 
 type Method =
   | "Standard"
+  | "Robust"
   | "Uniform Redundancy"
-  | "Robustness-trained"
-  | "GRIT (Task-aware)";
+  | "Original GRIT"
+  | "Selective GRIT v2"
+  | "Full GRIT v2";
 
-type View = "Robot POV (RGB)" | "Depth Map" | "Point Cloud" | "Top View";
+type View =
+  | "Robot POV (RGB)"
+  | "Depth Map"
+  | "Point Cloud";
+
+type ExecutionMode =
+  | "Benchmark Replay"
+  | "Live Inference";
+
+type CorruptionType =
+  | "Random Feature Erasure"
+  | "Channel Erasure"
+  | "Block Erasure";
+
+type CorruptionLocation =
+  | "Seed"
+  | "Grasp"
+  | "Both";
+
+interface SpeechResult {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechResult) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+}
+
+// ======================================================
+// CONFIGURATION
+// ======================================================
 
 const pages: Page[] = [
   "Dataset Viewer",
@@ -27,49 +68,146 @@ const pages: Page[] = [
 
 const methods: Method[] = [
   "Standard",
+  "Robust",
   "Uniform Redundancy",
-  "Robustness-trained",
-  "GRIT (Task-aware)",
+  "Original GRIT",
+  "Selective GRIT v2",
+  "Full GRIT v2",
 ];
 
 const views: View[] = [
   "Robot POV (RGB)",
   "Depth Map",
   "Point Cloud",
-  "Top View",
 ];
 
-const corruptions = [
+const corruptions: CorruptionType[] = [
   "Random Feature Erasure",
-  "Structured / Block Erasure",
-  "Burst Corruption",
-  "Feature Noise",
+  "Channel Erasure",
+  "Block Erasure",
 ];
 
-const scenes = ["000123", "000124", "000125", "000126"];
+const severities = [0, 30, 50, 70, 90];
 
-const categories = [
-  "Mug",
-  "Bottle",
-  "Bowl",
-  "Banana",
-  "Box",
-  "Camera",
-  "Can",
-  "Laptop",
-  "Tool",
-  "Device",
-  "Misc",
+const scenes = Array.from(
+  { length: 10 },
+  (_, index) =>
+    `scene_${String(90 + index).padStart(4, "0")}`
+);
+
+const measured = [
+  {
+    name: "Standard",
+    top1: 38.27,
+    top5: 65.86,
+    availability: 82.82,
+  },
+  {
+    name: "Robust",
+    top1: 36.92,
+    top5: 67.18,
+    availability: 81.40,
+  },
+  {
+    name: "Uniform Redundancy",
+    top1: 35.16,
+    top5: 64.95,
+    availability: 81.47,
+  },
+  {
+    name: "Original GRIT",
+    top1: 38.05,
+    top5: 65.64,
+    availability: 80.01,
+  },
+  {
+    name: "Selective GRIT v2",
+    top1: 37.54,
+    top5: 65.31,
+    availability: 80.01,
+  },
+  {
+    name: "Full GRIT v2",
+    top1: 38.27,
+    top5: 73.72,
+    availability: 92.84,
+  },
 ];
 
-const ablations = [
-  "No Task Awareness",
-  "No Redundancy",
-  "No Recovery Module",
-  "Reduced Redundancy (50%)",
+const robustnessResults = [
+  { severity: 0, top5: 68.42 },
+  { severity: 30, top5: 74.71 },
+  { severity: 50, top5: 75.00 },
+  { severity: 70, top5: 75.00 },
+  { severity: 90, top5: 70.18 },
 ];
 
-const splits = ["Test (Official)", "Train", "Validation"];
+const ablationResults = [
+  {
+    name: "Original Recovery",
+    description: "Original learned redundancy decoder",
+    nmse: 0.18545261,
+  },
+  {
+    name: "Shuffled Geometry",
+    description: "Capacity-matched shuffled geometry",
+    nmse: 0.17311045,
+  },
+  {
+    name: "Aligned Geometry",
+    description: "Geometry-guided feature recovery",
+    nmse: 0.17200121,
+  },
+];
+
+const architectureExperiments = [
+  {
+    name: "Geometry-Guided Recovery",
+    description:
+      "Incorporates local geometric descriptors into feature reconstruction.",
+    outcome:
+      "7.25% lower missing-feature NMSE than original recovery in the pilot.",
+  },
+  {
+    name: "Aligned vs Shuffled Geometry",
+    description:
+      "Separates geometry alignment effects from increased decoder capacity.",
+    outcome:
+      "0.64% lower NMSE with aligned geometry than shuffled geometry.",
+  },
+  {
+    name: "Task-Aware Channel Selection",
+    description:
+      "Uses signed seed importance and absolute grasp importance.",
+    outcome:
+      "Stage-specific protected channel selection.",
+  },
+  {
+    name: "Weighted Reconstruction",
+    description:
+      "Prioritizes reconstruction of task-relevant missing features.",
+    outcome:
+      "Selected for the final training pipeline.",
+  },
+  {
+    name: "Joint vs Stagewise Training",
+    description:
+      "Compares joint recovery training with sequential stage optimization.",
+    outcome:
+      "Jointly trained model used for Full GRIT v2.",
+  },
+  {
+    name: "Full vs Selective Recovery",
+    description:
+      "Compares full recovery with selective architecture modification.",
+    outcome:
+      "73.72% vs 65.31% corrupted target Top-5 pose matching.",
+  },
+];
+
+// ======================================================
+// REUSABLE COMPONENTS
+// ======================================================
 
 function Panel({
   title,
@@ -88,7 +226,10 @@ function Panel({
         <h2>{title}</h2>
         {right}
       </header>
-      <div className="g-panel-body">{children}</div>
+
+      <div className="g-panel-body">
+        {children}
+      </div>
     </section>
   );
 }
@@ -98,16 +239,25 @@ function SelectField({
   value,
   options,
   onChange,
+  disabled = false,
 }: {
   label: string;
   value: string;
-  options: string[];
+  options: readonly string[];
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="g-field">
       <span>{label}</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
+
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(event) =>
+          onChange(event.target.value)
+        }
+      >
         {options.map((option) => (
           <option key={option} value={option}>
             {option}
@@ -162,6 +312,7 @@ function DataTable({
             ))}
           </tr>
         </thead>
+
         <tbody>
           {rows.map((row, index) => (
             <tr key={index}>
@@ -176,380 +327,1731 @@ function DataTable({
   );
 }
 
-function Scene({
+function MetricCard({
   label,
-  mode = "rgb",
-  corruption = 60,
-  className = "",
+  value,
+  description,
 }: {
   label: string;
-  mode?: "rgb" | "depth" | "top" | "corrupt" | "grasp";
-  corruption?: number;
-  className?: string;
+  value: string;
+  description?: string;
 }) {
-  const blocks = useMemo(() => {
-    if (mode !== "corrupt") return [];
-
-    return Array.from({ length: 160 }, (_, index) => {
-      const row = Math.floor(index / 16);
-      const column = index % 16;
-      const value = (row * 31 + column * 17 + ((row * column) % 7)) % 100;
-
-      return {
-        x: column * 20,
-        y: row * 20,
-        erased: value < corruption,
-        color: ["#b98a5a", "#8a6a45", "#c9a274", "#5a4430"][value % 4],
-      };
-    });
-  }, [mode, corruption]);
-
   return (
-    <div className={`g-scene ${mode} ${className}`}>
-      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice">
-        <defs>
-          <linearGradient id="scene-table" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#8a6a48" />
-            <stop offset="100%" stopColor="#5d4430" />
-          </linearGradient>
-        </defs>
+    <div className="g-metric-card">
+      <span className="g-metric-label">
+        {label}
+      </span>
 
-        <rect width="320" height="200" fill="url(#scene-table)" />
+      <strong className="g-metric-value">
+        {value}
+      </strong>
 
-        {mode === "corrupt" ? (
-          blocks.map((block, index) => (
-            <rect
+      {description && (
+        <small>{description}</small>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({
+  title,
+  description,
+}: {
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="g-empty-state">
+      <div className="g-empty-icon">◇</div>
+
+      <h3>{title}</h3>
+
+      <p>{description}</p>
+    </div>
+  );
+}
+
+// ======================================================
+// DATASET SCENE PREVIEW
+// ======================================================
+
+function ScenePreview({
+  scene,
+  view,
+}: {
+  scene: string;
+  view: View;
+}) {
+  return (
+    <div className="g-scene-preview">
+      <div className="g-preview-header">
+        <span>{scene}</span>
+
+        <span className="g-pill">
+          {view}
+        </span>
+      </div>
+
+      <EmptyState
+        title={
+          view === "Point Cloud"
+            ? "3D point cloud"
+            : view === "Depth Map"
+            ? "Depth visualization"
+            : "RGB scene visualization"
+        }
+        description="Dataset assets will appear here after backend integration."
+      />
+
+      <div className="g-preview-footer">
+        <span>GraspNet-1Billion</span>
+        <span>Validation dataset</span>
+      </div>
+    </div>
+  );
+}
+
+// ======================================================
+// FEATURE REPRESENTATION
+// ======================================================
+
+function FeaturePreview({
+  title,
+  mode,
+  severity,
+}: {
+  title: string;
+  mode: "original" | "corrupted" | "recovered";
+  severity: number;
+}) {
+  return (
+    <div className="g-feature-card">
+      <div className="g-feature-grid">
+        {Array.from({ length: 144 }, (_, index) => {
+          const value =
+            (index * 37 + Math.floor(index / 12) * 11) %
+            100;
+
+          const erased =
+            mode === "corrupted" && value < severity;
+
+          const lightness =
+            mode === "recovered"
+              ? 25 + (value % 40)
+              : 20 + (value % 50);
+
+          return (
+            <div
               key={index}
-              x={block.x}
-              y={block.y}
-              width="20"
-              height="20"
-              fill={block.erased ? "#1d2024" : block.color}
-              opacity="0.9"
+              className="g-feature-cell"
+              style={{
+                background: erased
+                  ? "#20242a"
+                  : `hsl(${180 + (value % 65)}, 65%, ${lightness}%)`,
+              }}
             />
-          ))
-        ) : (
-          <>
-            <rect x="118" y="40" width="46" height="34" rx="3" fill="#d94b3d" />
-            <rect x="118" y="52" width="46" height="8" fill="#f2e6d0" />
+          );
+        })}
+      </div>
 
-            <rect x="214" y="22" width="26" height="54" rx="8" fill="#f1c40f" />
-            <rect x="221" y="14" width="12" height="10" rx="3" fill="#d8aa0a" />
+      <strong>{title}</strong>
 
-            <rect x="256" y="78" width="24" height="38" rx="5" fill="#2e8b57" />
-
-            <ellipse cx="68" cy="104" rx="30" ry="14" fill="#b3261e" />
-            <ellipse cx="68" cy="100" rx="24" ry="8" fill="#7e1912" />
-
-            <path
-              d="M70 150 Q110 176 160 134"
-              stroke="#f4d03f"
-              strokeWidth="11"
-              fill="none"
-              strokeLinecap="round"
-            />
-
-            <rect x="148" y="86" width="42" height="46" rx="6" fill="#2f7fd1" />
-            <ellipse cx="169" cy="86" rx="21" ry="6" fill="#1f5c9c" />
-
-            <path
-              d="M190 98 q16 0 16 14 q0 14 -16 14"
-              stroke="#2f7fd1"
-              strokeWidth="6"
-              fill="none"
-            />
-
-            <rect x="258" y="136" width="36" height="34" rx="3" fill="#8d9298" />
-
-            {mode === "grasp" && (
-              <>
-                <rect
-                  x="140"
-                  y="76"
-                  width="68"
-                  height="62"
-                  fill="none"
-                  stroke="#f5c518"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 3"
-                />
-                <line
-                  x1="169"
-                  y1="108"
-                  x2="169"
-                  y2="70"
-                  stroke="#3ddc84"
-                  strokeWidth="2.5"
-                />
-                <line
-                  x1="169"
-                  y1="108"
-                  x2="214"
-                  y2="120"
-                  stroke="#ff4d4d"
-                  strokeWidth="2.5"
-                />
-                <line
-                  x1="169"
-                  y1="108"
-                  x2="150"
-                  y2="136"
-                  stroke="#4d9bff"
-                  strokeWidth="2.5"
-                />
-              </>
-            )}
-          </>
-        )}
-      </svg>
-
-      <span className="g-scene-label">{label}</span>
+      <small>Conceptual illustration</small>
     </div>
   );
 }
 
-function PointCloudPreview() {
-  const points = useMemo(
-    () =>
-      Array.from({ length: 260 }, (_, index) => ({
-        id: index,
-        x: 4 + ((index * 47 + 13) % 92),
-        y: 28 + ((index * 31 + Math.floor(index / 4) * 7) % 62),
-        hue: [190, 215, 52, 330, 160][index % 5],
-        opacity: 0.4 + (index % 5) * 0.12,
-      })),
-    [],
-  );
+// ======================================================
+// PERFORMANCE CHARTS
+// ======================================================
 
+function PerformanceChart({
+  metric = "top5",
+}: {
+  metric?: "top1" | "top5" | "availability";
+}) {
   return (
-    <div className="g-cloud">
-      {points.map((point) => (
-        <i
-          key={point.id}
-          style={{
-            left: `${point.x}%`,
-            top: `${point.y}%`,
-            background: `hsl(${point.hue} 90% 60%)`,
-            opacity: point.opacity,
-          }}
-        />
-      ))}
-
-      <div className="g-cloud-scale">
-        <span>2.0 m</span>
-        <b />
-        <span>0 m</span>
-      </div>
-
-      <span className="g-scene-label">Illustrative point cloud</span>
-    </div>
-  );
-}
-
-function PerformanceChart() {
-  return (
-    <div className="g-chart-empty">
-      <div className="g-chart-placeholder">
-        <span>Experimental data not loaded</span>
-        <small>Connect evaluation outputs to display measured curves.</small>
-      </div>
+    <div className="g-measured">
       <p className="g-note">
-        No illustrative curves are shown as real experiment results.
+        Archived validation results across corrupted
+        conditions.
+      </p>
+
+      {measured.map((model) => (
+        <div
+          className="g-measured-row"
+          key={model.name}
+        >
+          <span
+            className={
+              model.name === "Full GRIT v2"
+                ? "g-highlight"
+                : ""
+            }
+          >
+            {model.name}
+          </span>
+
+          <div className="g-measured-track">
+            <div
+              style={{
+                width: `${model[metric]}%`,
+                background:
+                  model.name === "Full GRIT v2"
+                    ? "#f5c518"
+                    : "#626b78",
+              }}
+            />
+          </div>
+
+          <strong>
+            {model[metric].toFixed(2)}%
+          </strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RobustnessChart() {
+  const points = robustnessResults.map(
+    (item, index) => ({
+      x: 55 + index * 100,
+      y: 220 - item.top5 * 1.8,
+      ...item,
+    })
+  );
+
+  return (
+    <div className="g-robustness-chart">
+      <svg viewBox="0 0 510 265">
+        {[0, 25, 50, 75, 100].map((tick) => {
+          const y = 220 - tick * 1.8;
+
+          return (
+            <g key={tick}>
+              <line
+                x1="45"
+                y1={y}
+                x2="470"
+                y2={y}
+                stroke="#30343b"
+                strokeDasharray="4 4"
+              />
+
+              <text
+                x="35"
+                y={y + 4}
+                textAnchor="end"
+                fill="#9299a5"
+                fontSize="11"
+              >
+                {tick}%
+              </text>
+            </g>
+          );
+        })}
+
+        <polyline
+          points={points
+            .map((point) => `${point.x},${point.y}`)
+            .join(" ")}
+          fill="none"
+          stroke="#f5c518"
+          strokeWidth="3"
+          strokeLinejoin="round"
+        />
+
+        {points.map((point) => (
+          <g key={point.severity}>
+            <circle
+              cx={point.x}
+              cy={point.y}
+              r="5"
+              fill="#f5c518"
+            />
+
+            <text
+              x={point.x}
+              y={point.y - 12}
+              textAnchor="middle"
+              fill="#f5c518"
+              fontSize="12"
+            >
+              {point.top5.toFixed(2)}%
+            </text>
+
+            <text
+              x={point.x}
+              y="242"
+              textAnchor="middle"
+              fill="#9299a5"
+              fontSize="12"
+            >
+              {point.severity}%
+            </text>
+          </g>
+        ))}
+
+        <text
+          x="255"
+          y="260"
+          textAnchor="middle"
+          fill="#9299a5"
+          fontSize="11"
+        >
+          Feature corruption severity
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+// ======================================================
+// GRASP COORDINATE COMPARISON
+// ======================================================
+
+function CoordinateComparison() {
+  return (
+    <div className="g-coordinate-section">
+      <div className="g-coordinate-grid">
+        <div className="g-coordinate-card predicted">
+          <h3>Predicted grasp</h3>
+
+          <div>
+            <span>X coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Y coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Z coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Gripper width</span>
+            <strong>— mm</strong>
+          </div>
+        </div>
+
+        <div className="g-coordinate-card reference">
+          <h3>Reference grasp</h3>
+
+          <div>
+            <span>X coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Y coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Z coordinate</span>
+            <strong>— mm</strong>
+          </div>
+
+          <div>
+            <span>Gripper width</span>
+            <strong>— mm</strong>
+          </div>
+        </div>
+      </div>
+
+      <div className="g-metric-grid">
+        <MetricCard
+          label="Translation error"
+          value="—"
+        />
+
+        <MetricCard
+          label="Rotation error"
+          value="—"
+        />
+
+        <MetricCard
+          label="Width error"
+          value="—"
+        />
+
+        <MetricCard
+          label="Pose match"
+          value="Pending"
+        />
+      </div>
+
+      <p className="g-note">
+        Coordinates and errors will be populated using
+        actual predictions and matched grasp annotations.
+        All coordinates use the camera reference frame.
       </p>
     </div>
   );
 }
 
+// ======================================================
+// MAIN APPLICATION
+// ======================================================
+
 function App() {
-  const [page, setPage] = useState<Page>("Experiment");
-  const [scene, setScene] = useState("000123");
-  const [selectedCategory, setSelectedCategory] = useState("Mug");
-  const [view, setView] = useState<View>("Robot POV (RGB)");
-  const [method, setMethod] = useState<Method>("GRIT (Task-aware)");
-  const [corruption, setCorruption] = useState(60);
-  const [corruptionType, setCorruptionType] = useState(corruptions[0]);
-  const [redundancy, setRedundancy] = useState(75);
-  const [seed, setSeed] = useState("42");
-  const [split, setSplit] = useState(splits[0]);
-  const [sceneTab, setSceneTab] = useState("Scenes");
-  const [experimentTab, setExperimentTab] = useState("Method & Corruption");
+  const [page, setPage] =
+    useState<Page>("Experiment");
 
-  const [task, setTask] = useState(
-    "Pick up the mug and place it beside the blue box.",
-  );
-  const [commandInput, setCommandInput] = useState(
-    "Pick up the mug and place it beside the blue box.",
-  );
-  const [voiceListening, setVoiceListening] = useState(false);
-  const [movementStep, setMovementStep] = useState(2);
-  const [targetOffset, setTargetOffset] = useState({ x: 0, y: 0 });
-  const [lastCommand, setLastCommand] = useState("No command submitted");
+  const [scene, setScene] =
+    useState("scene_0090");
 
-  const [autonomy, setAutonomy] = useState(true);
-  const [manualOverride, setManualOverride] = useState(false);
-  const [occlusion, setOcclusion] = useState(true);
-  const [activePerception, setActivePerception] = useState(true);
-  const [running, setRunning] = useState(false);
+  const [view, setView] =
+    useState<View>("Robot POV (RGB)");
 
-  const [status, setStatus] = useState("Backend not connected. Preview mode.");
-  const [datasetUrl, setDatasetUrl] = useState("");
-  const [datasetLoaded, setDatasetLoaded] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [jointValues, setJointValues] = useState([0, -25, 15, 0, 40, 0]);
+  const [method, setMethod] =
+    useState<Method>("Full GRIT v2");
 
-  const pageDescriptions: Record<Page, string> = {
-    "Dataset Viewer": "Browse RGB-D scenes, objects and annotations",
-    Experiment: "Task-aware error-correcting representation analysis",
-    "Robot Simulation": "Autonomous task execution with human supervision",
-    Results: "Compare measured robustness and grasp performance",
-    "Ablation Study": "Measure the contribution of each GRIT component",
-  };
+  const [executionMode, setExecutionMode] =
+    useState<ExecutionMode>("Benchmark Replay");
 
-  function loadDatasetImage(file: File | null) {
-    if (!file) return;
+  const [corruption, setCorruption] =
+    useState(70);
 
-    const url = URL.createObjectURL(file);
-    setDatasetUrl((previousUrl) => {
-      if (previousUrl) URL.revokeObjectURL(previousUrl);
-      return url;
-    });
+  const [corruptionType, setCorruptionType] =
+    useState<CorruptionType>("Channel Erasure");
 
-    setSelectedFile(file);
-    setDatasetLoaded(true);
-    setStatus(`Local image preview loaded: ${file.name}`);
-  }
+  const [corruptionLocation, setCorruptionLocation] =
+    useState<CorruptionLocation>("Both");
 
-  function runExperiment() {
-    setRunning(true);
-    setStatus(
-      "Configuration prepared. Connect the FastAPI experiment endpoint to run inference.",
+  const [task, setTask] =
+    useState("Pick the yellow cup");
+
+  const [topK, setTopK] =
+    useState(5);
+
+  const [voiceListening, setVoiceListening] =
+    useState(false);
+
+  const [status, setStatus] =
+    useState("Frontend ready. Backend not connected.");
+
+  const [showPredicted, setShowPredicted] =
+    useState(true);
+
+  const [showReference, setShowReference] =
+    useState(true);
+
+  const [showTarget, setShowTarget] =
+    useState(true);
+
+  const [resultMetric, setResultMetric] =
+    useState<"top1" | "top5" | "availability">(
+      "top5"
     );
-  }
 
-  function submitTaskCommand() {
-    const cleaned = commandInput.trim();
+  const [experimentTab, setExperimentTab] =
+    useState<
+      "Method & Corruption" | "Visualization"
+    >("Method & Corruption");
 
-    if (!cleaned) {
-      setStatus("Enter a task command first.");
-      return;
+  const [selectedAblation, setSelectedAblation] =
+    useState(0);
+
+  const selectedMetrics =
+    measured.find(
+      (item) => item.name === method
+    ) ?? measured[5];
+
+  const isRedundant =
+    method !== "Standard" &&
+    method !== "Robust";
+
+  // ====================================================
+  // EVENT HANDLERS
+  // ====================================================
+
+  function selectExecutionMode(value: string) {
+    const nextMode = value as ExecutionMode;
+
+    setExecutionMode(nextMode);
+
+    if (nextMode === "Benchmark Replay") {
+      setCorruptionLocation("Both");
+
+      setCorruption((current) =>
+        severities.reduce((nearest, item) =>
+          Math.abs(item - current) <
+          Math.abs(nearest - current)
+            ? item
+            : nearest
+        )
+      );
+    } else {
+      setMethod("Full GRIT v2");
     }
 
-    setTask(cleaned);
-    setLastCommand(cleaned);
-    setStatus(
-      "Command recorded. Connect the task planner and simulation API to execute it.",
-    );
-  }
-
-  function moveTarget(direction: "up" | "down" | "left" | "right" | "stop") {
-    if (direction === "stop") {
-      setStatus("Stop selected. A real stop command requires the simulation backend.");
-      return;
-    }
-
-    setTargetOffset((current) => ({
-      x:
-        current.x +
-        (direction === "left"
-          ? -movementStep
-          : direction === "right"
-            ? movementStep
-            : 0),
-      y:
-        current.y +
-        (direction === "up"
-          ? movementStep
-          : direction === "down"
-            ? -movementStep
-            : 0),
-    }));
-
-    setStatus(`Target preview moved ${direction}. No robot motion was executed.`);
+    setStatus(`${nextMode} selected.`);
   }
 
   function startVoiceCommand() {
-    type SpeechRecognitionConstructor = new () => {
-      lang: string;
-      interimResults: boolean;
-      maxAlternatives: number;
-      onstart: (() => void) | null;
-      onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
-      onerror: ((event: { error?: string }) => void) | null;
-      onend: (() => void) | null;
-      start: () => void;
-    };
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: new () =>
+        SpeechRecognitionInstance;
 
-    const browserWindow = window as Window & {
-      SpeechRecognition?: SpeechRecognitionConstructor;
-      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: new () =>
+        SpeechRecognitionInstance;
     };
 
     const Recognition =
-      browserWindow.SpeechRecognition ?? browserWindow.webkitSpeechRecognition;
+      speechWindow.SpeechRecognition ||
+      speechWindow.webkitSpeechRecognition;
 
     if (!Recognition) {
-      setStatus("Speech recognition is not supported. Type your command instead.");
+      setStatus(
+        "Speech recognition is not supported in this browser."
+      );
+
       return;
     }
 
     const recognition = new Recognition();
-    recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
 
-    recognition.onstart = () => {
-      setVoiceListening(true);
-      setStatus("Listening for your command…");
-    };
+    recognition.lang = "en-US";
+    recognition.continuous = false;
+    recognition.interimResults = false;
 
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript ?? "";
+      const transcript =
+        event.results[0][0].transcript;
 
-      if (transcript) {
-        setCommandInput(transcript);
-        setStatus("Command transcribed. Review it, then submit the command.");
-      }
+      setTask(transcript);
+      setVoiceListening(false);
+
+      setStatus(
+        `Voice command received: ${transcript}`
+      );
     };
 
-    recognition.onerror = (event) => {
-      setStatus(`Speech recognition error: ${event.error ?? "unknown error"}`);
+    recognition.onerror = () => {
+      setVoiceListening(false);
+
+      setStatus(
+        "Voice recognition failed. Please try again."
+      );
     };
 
-    recognition.onend = () => setVoiceListening(false);
+    recognition.onend = () => {
+      setVoiceListening(false);
+    };
 
     try {
       recognition.start();
+
+      setVoiceListening(true);
+      setStatus("Listening for a grasp command...");
     } catch {
       setVoiceListening(false);
-      setStatus("Could not start speech recognition. Check microphone permission.");
+      setStatus("Unable to start voice recognition.");
     }
   }
 
-  const sceneMode =
-    view === "Depth Map" ? "depth" : view === "Top View" ? "top" : "rgb";
+  function runExperiment() {
+    if (!task.trim()) {
+      setStatus(
+        "Please enter a natural language grasp instruction."
+      );
+
+      return;
+    }
+
+    setStatus(
+      "Experiment configuration is ready. " +
+      "Connect the backend to execute inference."
+    );
+  }
+
+  function resetExperiment() {
+    setMethod("Full GRIT v2");
+    setExecutionMode("Benchmark Replay");
+    setCorruption(70);
+    setCorruptionType("Channel Erasure");
+    setCorruptionLocation("Both");
+    setTask("Pick the yellow cup");
+    setTopK(5);
+
+    setStatus(
+      "Experiment configuration reset."
+    );
+  }
+
+  // ====================================================
+  // DATASET VIEWER
+  // ====================================================
+
+  function renderDatasetViewer() {
+    return (
+      <div className="g-dataset-layout">
+        <Panel
+          title="Dataset browser"
+          right={
+            <span className="g-pill">
+              Validation
+            </span>
+          }
+        >
+          <p className="g-copy">
+            Browse the validation scenes used to
+            evaluate GRIT.
+          </p>
+
+          <div className="g-scene-list">
+            {scenes.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`g-scene-item ${
+                  scene === item ? "on" : ""
+                }`}
+                onClick={() => {
+                  setScene(item);
+                  setStatus(`${item} selected.`);
+                }}
+              >
+                <div className="g-scene-thumbnail">
+                  ◇
+                </div>
+
+                <div>
+                  <strong>{item}</strong>
+                  <small>RGB-D scene</small>
+                </div>
+              </button>
+            ))}
+          </div>
+        </Panel>
+
+        <Panel
+          title="Scene visualization"
+          right={
+            <span className="g-sub">
+              {scene}
+            </span>
+          }
+        >
+          <Tabs
+            items={views}
+            value={view}
+            onChange={setView}
+          />
+
+          <ScenePreview
+            scene={scene}
+            view={view}
+          />
+
+          <div className="g-toolbar">
+            <button
+              type="button"
+              className="g-btn primary"
+              onClick={() => setPage("Experiment")}
+            >
+              Use in experiment
+            </button>
+
+            <button
+              type="button"
+              className="g-btn ghost"
+              onClick={() =>
+                setView("Point Cloud")
+              }
+            >
+              View point cloud
+            </button>
+          </div>
+        </Panel>
+
+        <Panel title="Dataset information">
+          <DataTable
+            head={["Property", "Value"]}
+            rows={[
+              ["Dataset", "GraspNet-1Billion"],
+              ["Split", "Validation"],
+              ["Selected scene", scene],
+              ["Packaged scenes", "10"],
+              ["Packaged frames", "24"],
+              ["Visible object instances", "229"],
+              ["Eligible target instances", "228"],
+              ["Model input", "20,000 × 3"],
+              ["Coordinate units", "Metres"],
+            ]}
+          />
+
+          <h3 className="g-section-title">
+            Scene objects
+          </h3>
+
+          <EmptyState
+            title="Object catalog"
+            description="Visible objects, segmentation masks and frame metadata will be retrieved from the dataset service."
+          />
+        </Panel>
+      </div>
+    );
+  }
+
+  // ====================================================
+  // EXPERIMENT PAGE
+  // ====================================================
+
+  function renderExperiment() {
+    return (
+      <>
+        <div className="g-page-heading">
+          <div>
+            <span className="g-eyebrow">
+              EXPERIMENT WORKSPACE
+            </span>
+
+            <h1>Grasping experiment</h1>
+
+            <p>
+              Geometry-guided redundancy and intelligent
+              recovery under feature corruption.
+            </p>
+          </div>
+
+          <span className="g-pill">
+            {executionMode}
+          </span>
+        </div>
+
+        <div className="g-metric-grid">
+          <MetricCard
+            label="Archived Top-5 matching"
+            value={`${selectedMetrics.top5.toFixed(2)}%`}
+            description={method}
+          />
+
+          <MetricCard
+            label="Archived Top-1 matching"
+            value={`${selectedMetrics.top1.toFixed(2)}%`}
+            description="Moderate pose threshold"
+          />
+
+          <MetricCard
+            label="Target availability"
+            value={`${selectedMetrics.availability.toFixed(2)}%`}
+            description="Across corrupted conditions"
+          />
+
+          <MetricCard
+            label="GRIT v2 improvement"
+            value="+12.31%"
+            description="Relative Top-5 vs original GRIT"
+          />
+        </div>
+
+        <div className="g-experiment-layout">
+
+          {/* LEFT COLUMN */}
+
+          <Panel
+            title="Dataset selection"
+            right={
+              <span className="g-sub">
+                GraspNet
+              </span>
+            }
+          >
+            <SelectField
+              label="Dataset split"
+              value="Validation"
+              options={["Validation"]}
+              onChange={() => {}}
+              disabled
+            />
+
+            <div className="g-scene-list">
+              {scenes.map((item) => (
+                <button
+                  type="button"
+                  key={item}
+                  className={`g-scene-item ${
+                    scene === item ? "on" : ""
+                  }`}
+                  onClick={() => setScene(item)}
+                >
+                  <div className="g-scene-thumbnail">
+                    ◇
+                  </div>
+
+                  <div>
+                    <strong>{item}</strong>
+                    <small>Validation scene</small>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="g-btn ghost"
+              onClick={() =>
+                setPage("Dataset Viewer")
+              }
+            >
+              Open dataset viewer
+            </button>
+          </Panel>
+
+          {/* CENTRE COLUMN */}
+
+          <div className="g-stack">
+            <Panel
+              title="Grasp visualization"
+              right={
+                <span className="g-sub">
+                  {scene}
+                </span>
+              }
+            >
+              <Tabs
+                items={views}
+                value={view}
+                onChange={setView}
+              />
+
+              <ScenePreview
+                scene={scene}
+                view={view}
+              />
+
+              <div className="g-legend">
+                <span>
+                  <i
+                    style={{
+                      background: "#ff6464",
+                    }}
+                  />
+                  Predicted grasp
+                </span>
+
+                <span>
+                  <i
+                    style={{
+                      background: "#3ddc84",
+                    }}
+                  />
+                  Reference grasp
+                </span>
+
+                <span>
+                  <i
+                    style={{
+                      background: "#f5c518",
+                    }}
+                  />
+                  Target object
+                </span>
+              </div>
+            </Panel>
+
+            <Panel title="Grasp coordinate comparison">
+              <CoordinateComparison />
+            </Panel>
+          </div>
+
+          {/* RIGHT COLUMN */}
+
+          <Panel title="Experiment configuration">
+            <Tabs
+              items={[
+                "Method & Corruption",
+                "Visualization",
+              ] as const}
+              value={experimentTab}
+              onChange={setExperimentTab}
+            />
+
+            {experimentTab ===
+              "Method & Corruption" && (
+              <div className="g-stack">
+                <SelectField
+                  label="Execution mode"
+                  value={executionMode}
+                  options={[
+                    "Benchmark Replay",
+                    "Live Inference",
+                  ]}
+                  onChange={selectExecutionMode}
+                />
+
+                <SelectField
+                  label="Model architecture"
+                  value={method}
+                  options={
+                    executionMode === "Live Inference"
+                      ? ["Full GRIT v2"]
+                      : methods
+                  }
+                  onChange={(value) =>
+                    setMethod(value as Method)
+                  }
+                />
+
+                <div className="g-architecture-info">
+                  <span>Feature channels</span>
+                  <strong>256</strong>
+
+                  <span>Redundant channels</span>
+                  <strong>
+                    {isRedundant ? 64 : 0}
+                  </strong>
+                </div>
+
+                <SelectField
+                  label="Corruption type"
+                  value={corruptionType}
+                  options={corruptions}
+                  onChange={(value) =>
+                    setCorruptionType(
+                      value as CorruptionType
+                    )
+                  }
+                />
+
+                <div className="g-slider">
+                  <div>
+                    <span>Corruption severity</span>
+
+                    <strong>{corruption}%</strong>
+                  </div>
+
+                  {executionMode ===
+                  "Benchmark Replay" ? (
+                    <div className="g-severity-options">
+                      {severities.map((value) => (
+                        <button
+                          type="button"
+                          key={value}
+                          className={
+                            corruption === value
+                              ? "on"
+                              : ""
+                          }
+                          onClick={() =>
+                            setCorruption(value)
+                          }
+                        >
+                          {value}%
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <input
+                      type="range"
+                      min="0"
+                      max="90"
+                      step="1"
+                      value={corruption}
+                      onChange={(event) =>
+                        setCorruption(
+                          Number(event.target.value)
+                        )
+                      }
+                    />
+                  )}
+                </div>
+
+                <SelectField
+                  label="Corruption location"
+                  value={corruptionLocation}
+                  options={
+                    executionMode === "Benchmark Replay"
+                      ? ["Both"]
+                      : ["Seed", "Grasp", "Both"]
+                  }
+                  onChange={(value) =>
+                    setCorruptionLocation(
+                      value as CorruptionLocation
+                    )
+                  }
+                  disabled={
+                    executionMode === "Benchmark Replay"
+                  }
+                />
+
+                <SelectField
+                  label="Grasp candidates"
+                  value={String(topK)}
+                  options={["1", "2", "3", "4", "5"]}
+                  onChange={(value) =>
+                    setTopK(Number(value))
+                  }
+                />
+
+                <div className="g-divider" />
+
+                <label className="g-field">
+                  <span>Natural language task</span>
+
+                  <textarea
+                    rows={3}
+                    value={task}
+                    onChange={(event) =>
+                      setTask(event.target.value)
+                    }
+                    placeholder="Describe the object to grasp..."
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  className={`g-btn ghost ${
+                    voiceListening ? "live" : ""
+                  }`}
+                  onClick={startVoiceCommand}
+                  disabled={voiceListening}
+                >
+                  {voiceListening
+                    ? "Listening..."
+                    : "🎙 Voice command"}
+                </button>
+
+                <div className="g-prompt-examples">
+                  <span>Example prompts</span>
+
+                  {[
+                    "Pick the yellow cup",
+                    "Grasp the red bowl",
+                    "Pick the blue bottle",
+                  ].map((prompt) => (
+                    <button
+                      type="button"
+                      key={prompt}
+                      onClick={() => setTask(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className="g-btn primary"
+                  onClick={runExperiment}
+                >
+                  Run experiment
+                </button>
+
+                <button
+                  type="button"
+                  className="g-btn ghost"
+                  onClick={resetExperiment}
+                >
+                  Reset configuration
+                </button>
+
+                <p className="g-note">
+                  Corruption is applied to internal
+                  features, not RGB pixels.
+                </p>
+              </div>
+            )}
+
+            {experimentTab === "Visualization" && (
+              <div className="g-stack">
+                <label className="g-check">
+                  <input
+                    type="checkbox"
+                    checked={showPredicted}
+                    onChange={(event) =>
+                      setShowPredicted(
+                        event.target.checked
+                      )
+                    }
+                  />
+
+                  Show predicted grasp
+                </label>
+
+                <label className="g-check">
+                  <input
+                    type="checkbox"
+                    checked={showReference}
+                    onChange={(event) =>
+                      setShowReference(
+                        event.target.checked
+                      )
+                    }
+                  />
+
+                  Show reference grasp
+                </label>
+
+                <label className="g-check">
+                  <input
+                    type="checkbox"
+                    checked={showTarget}
+                    onChange={(event) =>
+                      setShowTarget(
+                        event.target.checked
+                      )
+                    }
+                  />
+
+                  Highlight target object
+                </label>
+
+                <p className="g-note">
+                  Overlay preferences will take effect
+                  after actual grasp data is connected.
+                </p>
+              </div>
+            )}
+          </Panel>
+        </div>
+
+        {/* FEATURE ANALYSIS */}
+
+        <Panel
+          title="Feature representation analysis"
+          right={
+            <span className="g-pill">
+              Conceptual preview
+            </span>
+          }
+        >
+          <div className="g-representation-grid">
+            <FeaturePreview
+              title="01. Original features"
+              mode="original"
+              severity={corruption}
+            />
+
+            <FeaturePreview
+              title="02. Corrupted features"
+              mode="corrupted"
+              severity={corruption}
+            />
+
+            <FeaturePreview
+              title="03. Recovered features"
+              mode="recovered"
+              severity={corruption}
+            />
+
+            <div className="g-feature-card">
+              <EmptyState
+                title="Grasp prediction"
+                description="Awaiting inference data."
+              />
+
+              <strong>04. Predicted grasp</strong>
+            </div>
+          </div>
+
+          <p className="g-note">
+            Feature grids are conceptual illustrations,
+            not measured feature tensors. Actual feature
+            visualization requires live inference
+            instrumentation.
+          </p>
+        </Panel>
+
+        <Panel
+          title="Archived model comparison"
+          right={
+            <span className="g-sub">
+              Moderate Top-5 matching
+            </span>
+          }
+        >
+          <PerformanceChart metric="top5" />
+        </Panel>
+      </>
+    );
+  }
+
+  // ====================================================
+  // ROBOT SIMULATION PAGE
+  // ====================================================
+
+  function renderRobotSimulation() {
+    return (
+      <>
+        <div className="g-page-heading">
+          <div>
+            <span className="g-eyebrow">
+              ROBOTICS WORKSPACE
+            </span>
+
+            <h1>Grasp simulation</h1>
+
+            <p>
+              Inspect predicted and reference grasp poses
+              in three-dimensional space.
+            </p>
+          </div>
+
+          <span className="g-pill">
+            Visualization mode
+          </span>
+        </div>
+
+        <div className="g-simulation-layout">
+          <Panel
+            title="3D grasp workspace"
+            right={
+              <span className="g-sub">
+                Camera coordinate frame
+              </span>
+            }
+          >
+            <div className="g-simulation-canvas">
+              <EmptyState
+                title="Interactive 3D workspace"
+                description="Real point clouds and gripper geometry will be rendered here."
+              />
+            </div>
+
+            <div className="g-legend">
+              <span>
+                <i
+                  style={{
+                    background: "#ff6464",
+                  }}
+                />
+                Predicted gripper
+              </span>
+
+              <span>
+                <i
+                  style={{
+                    background: "#3ddc84",
+                  }}
+                />
+                Reference gripper
+              </span>
+
+              <span>
+                <i
+                  style={{
+                    background: "#f5c518",
+                  }}
+                />
+                Target point cloud
+              </span>
+            </div>
+
+            <p className="g-note">
+              This workspace visualizes grasp poses.
+              Physical robot execution and collision
+              checking are not connected.
+            </p>
+          </Panel>
+
+          <Panel title="Task commander">
+            <div className="g-stack">
+              <label className="g-field">
+                <span>Grasp instruction</span>
+
+                <textarea
+                  rows={4}
+                  value={task}
+                  onChange={(event) =>
+                    setTask(event.target.value)
+                  }
+                />
+              </label>
+
+              <button
+                type="button"
+                className="g-btn ghost"
+                onClick={startVoiceCommand}
+                disabled={voiceListening}
+              >
+                {voiceListening
+                  ? "Listening..."
+                  : "🎙 Speak command"}
+              </button>
+
+              <SelectField
+                label="Selected scene"
+                value={scene}
+                options={scenes}
+                onChange={setScene}
+              />
+
+              <SelectField
+                label="Grasp candidates"
+                value={String(topK)}
+                options={["1", "2", "3", "4", "5"]}
+                onChange={(value) =>
+                  setTopK(Number(value))
+                }
+              />
+
+              <button
+                type="button"
+                className="g-btn primary"
+                onClick={() => {
+                  setPage("Experiment");
+
+                  setStatus(
+                    "Task prepared in experiment workspace."
+                  );
+                }}
+              >
+                Configure grasp experiment
+              </button>
+            </div>
+          </Panel>
+        </div>
+
+        <Panel title="Grasp pose parameters">
+          <CoordinateComparison />
+        </Panel>
+
+        <Panel title="Rotation matrix">
+          <div className="g-matrix">
+            {Array.from(
+              { length: 9 },
+              (_, index) => (
+                <div key={index}>—</div>
+              )
+            )}
+          </div>
+
+          <p className="g-note">
+            The 3 × 3 rotation matrix will be populated
+            from the predicted 6-DoF grasp pose.
+          </p>
+        </Panel>
+      </>
+    );
+  }
+
+  // ====================================================
+  // RESULTS PAGE
+  // ====================================================
+
+  function renderResults() {
+    return (
+      <>
+        <div className="g-page-heading">
+          <div>
+            <span className="g-eyebrow">
+              RESEARCH ANALYTICS
+            </span>
+
+            <h1>Experimental results</h1>
+
+            <p>
+              Quantitative comparison of the six
+              evaluated architectures.
+            </p>
+          </div>
+
+          <span className="g-pill">
+            Archived results
+          </span>
+        </div>
+
+        <div className="g-metric-grid">
+          <MetricCard
+            label="Full GRIT v2 Top-5"
+            value="73.72%"
+          />
+
+          <MetricCard
+            label="Target availability"
+            value="92.84%"
+          />
+
+          <MetricCard
+            label="Top-5 at 90% corruption"
+            value="70.18%"
+          />
+
+          <MetricCard
+            label="Target evaluation records"
+            value="17,784"
+          />
+        </div>
+
+        <div className="g-two">
+          <Panel title="Model performance comparison">
+            <SelectField
+              label="Evaluation metric"
+              value={resultMetric}
+              options={[
+                "top1",
+                "top5",
+                "availability",
+              ]}
+              onChange={(value) =>
+                setResultMetric(
+                  value as
+                    | "top1"
+                    | "top5"
+                    | "availability"
+                )
+              }
+            />
+
+            <PerformanceChart
+              metric={resultMetric}
+            />
+          </Panel>
+
+          <Panel title="GRIT v2 robustness curve">
+            <RobustnessChart />
+
+            <p className="g-note">
+              Moderate target-specific Top-5 pose
+              matching across corruption severities.
+            </p>
+          </Panel>
+        </div>
+
+        <Panel title="Quantitative comparison">
+          <DataTable
+            head={[
+              "Architecture",
+              "Top-1 matching",
+              "Top-5 matching",
+              "Target availability",
+            ]}
+            rows={measured.map((model) => [
+              <strong
+                key={model.name}
+                className={
+                  model.name === "Full GRIT v2"
+                    ? "g-highlight"
+                    : ""
+                }
+              >
+                {model.name}
+              </strong>,
+
+              `${model.top1.toFixed(2)}%`,
+              `${model.top5.toFixed(2)}%`,
+              `${model.availability.toFixed(2)}%`,
+            ])}
+          />
+        </Panel>
+
+        <div className="g-two">
+          <Panel title="Improvement over baselines">
+            <DataTable
+              head={[
+                "Compared with",
+                "Top-5 gain (pp)",
+                "Relative gain",
+              ]}
+              rows={[
+                ["Standard", "+7.86", "+11.93%"],
+                ["Robust", "+6.54", "+9.74%"],
+                [
+                  "Uniform Redundancy",
+                  "+8.77",
+                  "+13.51%",
+                ],
+                [
+                  "Original GRIT",
+                  "+8.08",
+                  "+12.31%",
+                ],
+                [
+                  "Selective GRIT v2",
+                  "+8.41",
+                  "+12.87%",
+                ],
+              ]}
+            />
+          </Panel>
+
+          <Panel title="Model complexity">
+            <DataTable
+              head={["Property", "Value"]}
+              rows={[
+                [
+                  "Original GRIT parameters",
+                  "1,404,204",
+                ],
+                [
+                  "Full GRIT v2 parameters",
+                  "1,417,452",
+                ],
+                [
+                  "Additional parameters",
+                  "13,248",
+                ],
+                [
+                  "Parameter overhead",
+                  "0.94%",
+                ],
+                [
+                  "Final checkpoint size",
+                  "5.51 MiB",
+                ],
+                [
+                  "Geometry descriptors",
+                  "13",
+                ],
+                [
+                  "Redundant channels",
+                  "64",
+                ],
+              ]}
+            />
+          </Panel>
+        </div>
+
+        <Panel title="Evaluation protocol">
+          <div className="g-metric-grid">
+            <MetricCard
+              label="Translation threshold"
+              value="20 mm"
+            />
+
+            <MetricCard
+              label="Rotation threshold"
+              value="30°"
+            />
+
+            <MetricCard
+              label="Width threshold"
+              value="20 mm"
+            />
+
+            <MetricCard
+              label="Eligible targets"
+              value="228"
+            />
+          </div>
+
+          <p className="g-copy">
+            Moderate pose matching compares predicted
+            grasp poses with valid target-specific
+            annotations using translation, rotation and
+            gripper-width thresholds.
+          </p>
+
+          <p className="g-note">
+            These results represent annotation-based
+            pose matching, not physical robotic grasp
+            success or official GraspNet Average Precision.
+            Full GRIT v2 leads in corrupted Top-5 matching
+            and target availability, but does not
+            outperform every baseline on every metric.
+          </p>
+        </Panel>
+      </>
+    );
+  }
+
+  // ====================================================
+  // ABLATION STUDY PAGE
+  // ====================================================
+
+  function renderAblationStudy() {
+    return (
+      <>
+        <div className="g-page-heading">
+          <div>
+            <span className="g-eyebrow">
+              ARCHITECTURAL ANALYSIS
+            </span>
+
+            <h1>Ablation study</h1>
+
+            <p>
+              Understanding the contribution of each
+              architectural modification in GRIT v2.
+            </p>
+          </div>
+        </div>
+
+        <div className="g-two">
+          <Panel title="Architecture experiments">
+            <div className="g-ablation-list">
+              {architectureExperiments.map(
+                (item, index) => (
+                  <button
+                    key={item.name}
+                    type="button"
+                    className={`g-ablation ${
+                      selectedAblation === index
+                        ? "on"
+                        : ""
+                    }`}
+                    onClick={() =>
+                      setSelectedAblation(index)
+                    }
+                  >
+                    <span className="n">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+
+                    <strong>{item.name}</strong>
+                  </button>
+                )
+              )}
+            </div>
+          </Panel>
+
+          <Panel title="Selected experiment">
+            <div className="g-ablation-detail">
+              <span className="g-pill">
+                Architecture study
+              </span>
+
+              <h2>
+                {
+                  architectureExperiments[
+                    selectedAblation
+                  ].name
+                }
+              </h2>
+
+              <p>
+                {
+                  architectureExperiments[
+                    selectedAblation
+                  ].description
+                }
+              </p>
+
+              <div className="g-outcome">
+                <span>Observed outcome</span>
+
+                <strong>
+                  {
+                    architectureExperiments[
+                      selectedAblation
+                    ].outcome
+                  }
+                </strong>
+              </div>
+            </div>
+          </Panel>
+        </div>
+
+        <Panel title="Geometry recovery pilot">
+          <p className="g-copy">
+            Missing-feature normalized mean squared error.
+            Lower values indicate better reconstruction.
+          </p>
+
+          <DataTable
+            head={[
+              "Recovery architecture",
+              "Description",
+              "Missing-feature NMSE",
+            ]}
+            rows={ablationResults.map((item) => [
+              item.name,
+              item.description,
+              item.nmse.toFixed(6),
+            ])}
+          />
+
+          <div className="g-metric-grid">
+            <MetricCard
+              label="Geometry vs original"
+              value="7.25%"
+              description="Relative NMSE reduction"
+            />
+
+            <MetricCard
+              label="Aligned vs shuffled"
+              value="0.64%"
+              description="Relative NMSE reduction"
+            />
+          </div>
+
+          <p className="g-note">
+            The shuffled-geometry control also improves
+            reconstruction substantially. Therefore, the
+            entire improvement cannot be attributed to
+            geometry alignment alone.
+          </p>
+        </Panel>
+
+        <Panel title="Full vs selective GRIT v2">
+          <DataTable
+            head={[
+              "Architecture",
+              "Top-1",
+              "Top-5",
+              "Availability",
+            ]}
+            rows={[
+              [
+                "Original GRIT",
+                "38.05%",
+                "65.64%",
+                "80.01%",
+              ],
+              [
+                "Selective GRIT v2",
+                "37.54%",
+                "65.31%",
+                "80.01%",
+              ],
+              [
+                "Full GRIT v2",
+                "38.27%",
+                "73.72%",
+                "92.84%",
+              ],
+            ]}
+          />
+
+          <p className="g-copy">
+            Full GRIT v2 was selected as the final
+            deployment architecture based on its higher
+            target-specific Top-5 pose matching and
+            target grasp availability.
+          </p>
+        </Panel>
+      </>
+    );
+  }
+
+  // ====================================================
+  // APPLICATION LAYOUT
+  // ====================================================
 
   return (
     <div className="g-app">
-      <header className="g-topbar">
-        <button
-          className="g-brand"
-          type="button"
-          onClick={() => setPage("Dataset Viewer")}
-          aria-label="GRIT home"
-        >
-          <span className="g-logo">G</span>
-          <span className="g-brand-text">
-            <strong>GRIT</strong>
-            <small>Task-aware error-correcting visual representations</small>
-          </span>
-        </button>
 
-        <nav className="g-nav" aria-label="Dashboard pages">
+      {/* NAVIGATION HEADER */}
+
+      <header className="g-header">
+        <div className="g-brand">
+          <div className="g-logo">G</div>
+
+          <div className="g-brand-text">
+            <strong>GRIT<span> v2</span></strong>
+
+            <small>
+              Geometry-Guided Robotic Grasping
+            </small>
+          </div>
+        </div>
+
+        <nav className="g-nav">
           {pages.map((item) => (
             <button
-              key={item}
               type="button"
-              className={page === item ? "on" : ""}
+              key={item}
+              className={
+                page === item ? "on" : ""
+              }
               onClick={() => setPage(item)}
             >
               {item}
@@ -557,694 +2059,53 @@ function App() {
           ))}
         </nav>
 
-        <div className="g-topbar-right">
-          <span className="g-dataset-chip">GraspNet-1Billion</span>
-          <button
-            className="g-icon-btn"
-            type="button"
-            title="Settings"
-            onClick={() => setStatus("Settings panel is not connected yet.")}
-          >
-            ⚙
-          </button>
-          <button
-            className="g-icon-btn"
-            type="button"
-            title="Help"
-            onClick={() => setStatus("GRIT research dashboard preview mode.")}
-          >
-            ?
-          </button>
+        <div className="g-system-status">
+          <span className="g-status-dot" />
+
+          <span>Frontend preview</span>
         </div>
       </header>
 
-      <main className="g-main">
-        <div className="g-page-head">
-          <div>
-            <h1>{page}</h1>
-            <p>{pageDescriptions[page]}</p>
-          </div>
+      {/* MAIN CONTENT */}
 
-          <span className={`g-conn ${datasetLoaded ? "ok" : ""}`}>
-            <i />
-            {datasetLoaded ? "Local image loaded" : "Dataset API offline"}
-          </span>
+      <main className="g-main">
+        {page === "Dataset Viewer" &&
+          renderDatasetViewer()}
+
+        {page === "Experiment" &&
+          renderExperiment()}
+
+        {page === "Robot Simulation" &&
+          renderRobotSimulation()}
+
+        {page === "Results" &&
+          renderResults()}
+
+        {page === "Ablation Study" &&
+          renderAblationStudy()}
+
+        {/* STATUS BAR */}
+
+        <div
+          className="g-status-bar"
+          role="status"
+        >
+          <span className="g-status-indicator" />
+
+          <span>{status}</span>
         </div>
 
-        {page === "Experiment" && (
-          <>
-            <div className="g-exp-top">
-              <Panel title="Dataset & scene" className="g-dataset-panel">
-                <SelectField
-                  label="Dataset"
-                  value="GraspNet-1Billion"
-                  options={["GraspNet-1Billion"]}
-                  onChange={() => undefined}
-                />
-
-                <Tabs
-                  items={["Scenes", "Objects", "Categories"] as const}
-                  value={sceneTab as "Scenes" | "Objects" | "Categories"}
-                  onChange={setSceneTab}
-                />
-
-                {sceneTab === "Scenes" && (
-                  <div className="g-scene-list">
-                    {scenes.map((id, index) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`g-scene-item ${scene === id ? "on" : ""}`}
-                        onClick={() => setScene(id)}
-                      >
-                        <Scene label="" className={`thumb t${index}`} />
-                        <span>
-                          Scene {String(index + 1).padStart(3, "0")}
-                          <small>{id}</small>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {sceneTab !== "Scenes" && (
-                  <div className="g-chip-grid">
-                    {(sceneTab === "Objects" ? categories.slice(0, 8) : categories).map(
-                      (category) => (
-                        <button
-                          key={category}
-                          type="button"
-                          className={selectedCategory === category ? "on" : ""}
-                          onClick={() => setSelectedCategory(category)}
-                        >
-                          {category}
-                        </button>
-                      ),
-                    )}
-                  </div>
-                )}
-
-                <div className="g-stack">
-                  <SelectField
-                    label="Split"
-                    value={split}
-                    options={splits}
-                    onChange={setSplit}
-                  />
-
-                  <SelectField
-                    label="View"
-                    value={view}
-                    options={views}
-                    onChange={(value) => setView(value as View)}
-                  />
-
-                  <label className="g-btn ghost file">
-                    Load local image
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(event) =>
-                        loadDatasetImage(event.target.files?.[0] ?? null)
-                      }
-                    />
-                  </label>
-
-                  <p className="g-note">
-                    Image preview only. Full scene loading needs the GraspNet dataset adapter.
-                  </p>
-                </div>
-              </Panel>
-
-              <Panel
-                title="Experiment visualization"
-                className="g-visual-panel"
-                right={
-                  <span className="g-badge">
-                    Scene {scene} · {selectedCategory}
-                  </span>
-                }
-              >
-                <Tabs items={views} value={view} onChange={setView} />
-
-                <div className="g-viewport">
-                  {datasetUrl && view === "Robot POV (RGB)" ? (
-                    <img src={datasetUrl} alt="Local dataset preview" />
-                  ) : view === "Point Cloud" ? (
-                    <PointCloudPreview />
-                  ) : (
-                    <Scene
-                      mode={sceneMode}
-                      label={
-                        datasetLoaded
-                          ? selectedFile?.name ?? "Local image"
-                          : "Illustrative scene · dataset not connected"
-                      }
-                    />
-                  )}
-
-                  <div className="g-overlay-meta">
-                    <span>Scene {scene}</span>
-                    <span>Object 0247</span>
-                    <span>{selectedCategory}</span>
-                    <span>View 1 / 6</span>
-                  </div>
-
-                  <div className="g-reticle" />
-                </div>
-              </Panel>
-
-              <Panel title="Experiment settings" className="g-settings-panel">
-                <Tabs
-                  items={
-                    ["Method & Corruption", "Redundancy", "Task Settings"] as const
-                  }
-                  value={
-                    experimentTab as
-                      | "Method & Corruption"
-                      | "Redundancy"
-                      | "Task Settings"
-                  }
-                  onChange={setExperimentTab}
-                />
-
-                {experimentTab === "Method & Corruption" && (
-                  <div className="g-stack">
-                    <SelectField
-                      label="Representation method"
-                      value={method}
-                      options={methods}
-                      onChange={(value) => setMethod(value as Method)}
-                    />
-
-                    <SelectField
-                      label="Corruption type"
-                      value={corruptionType}
-                      options={corruptions}
-                      onChange={setCorruptionType}
-                    />
-
-                    <div className="g-slider">
-                      <div>
-                        <span>Corruption level</span>
-                        <strong>{corruption}%</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="90"
-                        step="10"
-                        value={corruption}
-                        onChange={(event) => setCorruption(Number(event.target.value))}
-                      />
-                    </div>
-
-                    <div className="g-slider">
-                      <div>
-                        <span>Redundancy level</span>
-                        <strong>{redundancy}%</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={redundancy}
-                        onChange={(event) => setRedundancy(Number(event.target.value))}
-                      />
-                    </div>
-
-                    <label className="g-field">
-                      <span>Random seed</span>
-                      <input value={seed} onChange={(event) => setSeed(event.target.value)} />
-                    </label>
-                  </div>
-                )}
-
-                {experimentTab === "Redundancy" && (
-                  <div className="g-stack">
-                    <div className="g-slider">
-                      <div>
-                        <span>Redundancy level</span>
-                        <strong>{redundancy}%</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={redundancy}
-                        onChange={(event) => setRedundancy(Number(event.target.value))}
-                      />
-                    </div>
-
-                    <SelectField
-                      label="Allocation strategy"
-                      value="Task-aware allocation"
-                      options={["Uniform allocation", "Task-aware allocation"]}
-                      onChange={() => undefined}
-                    />
-
-                    <p className="g-note">Applied by the model after backend integration.</p>
-                  </div>
-                )}
-
-                {experimentTab === "Task Settings" && (
-                  <div className="g-stack">
-                    <label className="g-field">
-                      <span>Task instruction</span>
-                      <textarea
-                        rows={4}
-                        value={task}
-                        onChange={(event) => setTask(event.target.value)}
-                      />
-                    </label>
-
-                    <label className="g-check">
-                      <input
-                        type="checkbox"
-                        checked={occlusion}
-                        onChange={(event) => setOcclusion(event.target.checked)}
-                      />
-                      Occlusion scenario
-                    </label>
-
-                    <label className="g-check">
-                      <input
-                        type="checkbox"
-                        checked={activePerception}
-                        onChange={(event) => setActivePerception(event.target.checked)}
-                      />
-                      Active re-observation
-                    </label>
-
-                    <p className="g-note">Task-aware inference needs the model API.</p>
-                  </div>
-                )}
-
-                <button className="g-btn primary" type="button" onClick={runExperiment}>
-                  Run experiment
-                </button>
-
-                <p className="g-status">{status}</p>
-              </Panel>
-            </div>
-
-            <div className="g-exp-mid">
-              <Panel title="Representation analysis" right={<span className="g-sub">Selected frame</span>}>
-                <div className="g-steps">
-                  <figure>
-                    <figcaption>1 · Original image</figcaption>
-                    {datasetUrl ? (
-                      <img src={datasetUrl} alt="Original local image" />
-                    ) : (
-                      <Scene label="Awaiting data" />
-                    )}
-                  </figure>
-
-                  <figure>
-                    <figcaption>2 · Corrupted ({corruption}%)</figcaption>
-                    <Scene mode="corrupt" corruption={corruption} label="Corruption preview" />
-                  </figure>
-
-                  <figure>
-                    <figcaption>3 · Recovered</figcaption>
-                    <Scene label="Model not connected" />
-                  </figure>
-
-                  <figure>
-                    <figcaption>4 · Predicted grasp</figcaption>
-                    <Scene mode="grasp" label="Prediction pending" />
-                  </figure>
-                </div>
-              </Panel>
-
-              <Panel title="Run details">
-                <dl className="g-details">
-                  {[
-                    ["Method", method],
-                    ["Corruption", `${corruptionType} (${corruption}%)`],
-                    ["Redundancy", `${redundancy}%`],
-                    ["Dataset", "GraspNet-1Billion"],
-                    ["Scene", scene],
-                    ["Object", `${selectedCategory} (ID 0247)`],
-                    ["Seed", seed],
-                    ["Status", running ? "Awaiting backend" : "Preview mode"],
-                  ].map(([key, value]) => (
-                    <div key={key}>
-                      <dt>{key}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </Panel>
-            </div>
-
-            <div className="g-exp-bottom">
-              <Panel title="Detections" right={<span className="g-sub">Current frame</span>}>
-                <DataTable
-                  head={["#", "Object", "Confidence"]}
-                  rows={["Mug", "Bowl", "Banana", "Bottle", "Box"].map((name, index) => [
-                    index + 1,
-                    name,
-                    <span className="g-pending" key={name}>Pending</span>,
-                  ])}
-                />
-                <p className="g-note">Values appear once real model predictions are connected.</p>
-              </Panel>
-
-              <Panel title="RGB-D point cloud">
-                <PointCloudPreview />
-              </Panel>
-
-              <Panel title="Performance comparison" right={<span className="g-sub">Current experiment</span>}>
-                <PerformanceChart />
-              </Panel>
-
-              <Panel title="Metrics" right={<span className="g-sub">Current frame</span>}>
-                <DataTable
-                  head={["Metric", "Value"]}
-                  rows={[
-                    "Detection accuracy",
-                    "Pose error (m)",
-                    "Grasp success",
-                    "Semantic recovery",
-                    "Inference time",
-                    "Representation overhead",
-                  ].map((metric) => [
-                    metric,
-                    <span className="g-pending" key={metric}>Pending</span>,
-                  ])}
-                />
-                <p className="g-note">No fabricated experiment results.</p>
-              </Panel>
-            </div>
-          </>
-        )}
-
-        {page === "Dataset Viewer" && (
-          <div className="g-two">
-            <Panel title="Dataset browser">
-              <p className="g-copy">
-                Preview local RGB images. Full GraspNet scene loading connects through the dataset backend.
-              </p>
-
-              <label className="g-btn primary file">
-                Choose local RGB image
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(event) => loadDatasetImage(event.target.files?.[0] ?? null)}
-                />
-              </label>
-
-              <div className="g-large-image">
-                {datasetUrl ? (
-                  <img src={datasetUrl} alt="Loaded local image" />
-                ) : (
-                  <Scene label="No dataset image loaded" />
-                )}
-              </div>
-
-              <dl className="g-details">
-                <div><dt>Scene</dt><dd>{scene}</dd></div>
-                <div><dt>Category</dt><dd>{selectedCategory}</dd></div>
-                <div>
-                  <dt>Image status</dt>
-                  <dd>{datasetLoaded ? "Local preview loaded" : "Awaiting dataset"}</dd>
-                </div>
-              </dl>
-            </Panel>
-
-            <Panel title="RGB-D & camera metadata">
-              <p className="g-copy">
-                Depth scale, camera intrinsics, coordinate frames and grasp annotations appear once the GraspNet adapter is connected.
-              </p>
-
-              <dl className="g-details">
-                {["RGB image", "Depth map", "Camera intrinsics", "Point cloud", "Grasp annotations"].map(
-                  (item) => (
-                    <div key={item}>
-                      <dt>{item}</dt>
-                      <dd className="g-pending">Pending integration</dd>
-                    </div>
-                  ),
-                )}
-              </dl>
-            </Panel>
-          </div>
-        )}
-
-        {page === "Robot Simulation" && (
-          <div className="g-sim">
-            <Panel
-              title="Robot workspace"
-              className="g-sim-view"
-              right={<span className="g-sub">Franka Panda · simulation</span>}
-            >
-              <div className="g-viewport tall">
-                <Scene label="PyBullet connection pending" />
-                <div
-                  className="g-target"
-                  style={{
-                    left: `calc(50% + ${targetOffset.x * 5}px)`,
-                    top: `calc(50% - ${targetOffset.y * 5}px)`,
-                  }}
-                >
-                  <span>Target</span>
-                </div>
-
-                <div className="g-overlay-meta">
-                  <span>Robot: Franka Panda</span>
-                  <span>Scene {scene}</span>
-                  <span>ΔX {targetOffset.x}</span>
-                  <span>ΔY {targetOffset.y}</span>
-                  <span>{manualOverride ? "Manual" : "Autonomous"}</span>
-                </div>
-              </div>
-
-              <div className="g-toolbar">
-                <button className="g-btn ghost" type="button" onClick={() => {
-                  setTargetOffset({ x: 0, y: 0 });
-                  setStatus("Target preview reset.");
-                }}>Reset target</button>
-
-                <button className="g-btn ghost" type="button" onClick={() =>
-                  setStatus("Home target selected. Simulation backend is not connected.")
-                }>Home target</button>
-
-                <button className="g-btn ghost" type="button" onClick={() =>
-                  setStatus("Grasp requested. Connect PyBullet to execute the action.")
-                }>Grasp target</button>
-              </div>
-
-              <p className="g-status">{status}</p>
-            </Panel>
-
-            <Panel title="Task commander" right={<span className="g-sub">Text / voice</span>}>
-              <div className="g-stack">
-                <label className="g-field">
-                  <span>Task instruction</span>
-                  <textarea
-                    rows={4}
-                    value={commandInput}
-                    onChange={(event) => setCommandInput(event.target.value)}
-                    placeholder="Move the mug behind the box, then pick it up."
-                  />
-                </label>
-
-                <div className="g-row">
-                  <button className="g-btn primary" type="button" onClick={submitTaskCommand}>
-                    Submit command
-                  </button>
-
-                  <button
-                    className={`g-btn ghost ${voiceListening ? "live" : ""}`}
-                    type="button"
-                    onClick={startVoiceCommand}
-                  >
-                    {voiceListening ? "Listening…" : "Speak"}
-                  </button>
-                </div>
-
-                <div className="g-last">
-                  <span>Last command</span>
-                  <p>{lastCommand}</p>
-                </div>
-
-                <label className="g-check">
-                  <input type="checkbox" checked={autonomy} onChange={(event) => setAutonomy(event.target.checked)} />
-                  Autonomous task execution
-                </label>
-
-                <label className="g-check">
-                  <input type="checkbox" checked={occlusion} onChange={(event) => setOcclusion(event.target.checked)} />
-                  Occluded-object scenario
-                </label>
-
-                <label className="g-check">
-                  <input type="checkbox" checked={activePerception} onChange={(event) => setActivePerception(event.target.checked)} />
-                  Active re-observation
-                </label>
-
-                <button className="g-btn primary" type="button" onClick={() => {
-                  setTask(commandInput);
-                  setRunning(true);
-                  setStatus(autonomy
-                    ? "Autonomous execution requested. Simulation backend is not connected."
-                    : "Task prepared. Enable autonomy or use manual controls.");
-                }}>
-                  {autonomy ? "Execute task" : "Prepare task"}
-                </button>
-
-                <p className="g-note">
-                  Current task: {task}{running ? " (queued)" : ""}. Execution needs the task planner and PyBullet backend.
-                </p>
-              </div>
-            </Panel>
-
-            <Panel title="Manual target control" right={<span className="g-sub">Operator input</span>}>
-              <div className="g-stack">
-                <div className="g-seg">
-                  <button type="button" className={!manualOverride ? "on" : ""} onClick={() => {
-                    setManualOverride(false);
-                    setAutonomy(true);
-                    setStatus("Autonomous mode selected.");
-                  }}>Autonomous</button>
-
-                  <button type="button" className={manualOverride ? "on" : ""} onClick={() => {
-                    setManualOverride(true);
-                    setAutonomy(false);
-                    setStatus("Manual override selected.");
-                  }}>Manual override</button>
-                </div>
-
-                <div className="g-dpad">
-                  <span />
-                  <button type="button" aria-label="Move up" onClick={() => moveTarget("up")}>↑</button>
-                  <span />
-                  <button type="button" aria-label="Move left" onClick={() => moveTarget("left")}>←</button>
-                  <button type="button" className="stop" aria-label="Stop" onClick={() => moveTarget("stop")}>■</button>
-                  <button type="button" aria-label="Move right" onClick={() => moveTarget("right")}>→</button>
-                  <span />
-                  <button type="button" aria-label="Move down" onClick={() => moveTarget("down")}>↓</button>
-                  <span />
-                </div>
-
-                <div className="g-slider">
-                  <div><span>Movement step</span><strong>{movementStep} units</strong></div>
-                  <input type="range" min="1" max="10" value={movementStep} onChange={(event) => setMovementStep(Number(event.target.value))} />
-                </div>
-
-                <div className="g-readout">
-                  <div><span>Target X</span><strong>{targetOffset.x}</strong></div>
-                  <div><span>Target Y</span><strong>{targetOffset.y}</strong></div>
-                  <div><span>Step</span><strong>{movementStep}</strong></div>
-                </div>
-
-                <button className="g-btn ghost" type="button" onClick={() => {
-                  setTargetOffset({ x: 0, y: 0 });
-                  setStatus("Target coordinates reset to zero.");
-                }}>Reset target position</button>
-
-                <p className="g-note">
-                  Arrow controls move the target preview only. Robot joints stay still until the simulation controller is connected.
-                </p>
-
-                <div className="g-joints">
-                  {jointValues.map((value, index) => (
-                    <label key={index}>
-                      <span>Joint {index + 1}<b>{value}°</b></span>
-                      <input
-                        type="range"
-                        min="-90"
-                        max="90"
-                        value={value}
-                        onChange={(event) => setJointValues((current) =>
-                          current.map((joint, jointIndex) =>
-                            jointIndex === index ? Number(event.target.value) : joint,
-                          ),
-                        )}
-                      />
-                    </label>
-                  ))}
-                </div>
-
-                <button className="g-btn ghost" type="button" onClick={() => {
-                  setJointValues([0, -25, 15, 0, 40, 0]);
-                  setStatus("Joint preview values reset.");
-                }}>Reset joint preview</button>
-              </div>
-            </Panel>
-          </div>
-        )}
-
-        {page === "Results" && (
-          <div className="g-two">
-            <Panel title="Experiment results">
-              <p className="g-copy">
-                Only measured evaluation outputs appear here. No placeholder values are presented as results.
-              </p>
-
-              <DataTable
-                head={["Method", "Clean", "Corrupted", "Status"]}
-                rows={methods.map((item) => [
-                  item,
-                  <span className="g-pending" key={`${item}-clean`}>Pending</span>,
-                  <span className="g-pending" key={`${item}-corrupt`}>Pending</span>,
-                  "Not evaluated",
-                ])}
-              />
-            </Panel>
-
-            <Panel title="Corruption severity">
-              <PerformanceChart />
-            </Panel>
-          </div>
-        )}
-
-        {page === "Ablation Study" && (
-          <div className="g-two">
-            <Panel title="GRIT ablation configurations">
-              <p className="g-copy">
-                Required ablations, evaluated with the same protocol as the full method.
-              </p>
-
-              <div className="g-ablation-list">
-                {ablations.map((item, index) => (
-                  <div className="g-ablation" key={item}>
-                    <span className="n">{index + 1}</span>
-                    <strong>{item}</strong>
-                    <span className="g-pill">Not run</span>
-                    <button
-                      className="g-btn ghost sm"
-                      type="button"
-                      onClick={() => setStatus(`${item}: selected. Experiment backend is not connected.`)}
-                    >
-                      Configure
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </Panel>
-
-            <Panel title="Ablation results">
-              <p className="g-copy">Metrics appear after the ablation experiments finish.</p>
-
-              <DataTable
-                head={["Variant", "Grasp metric", "Robustness", "Result"]}
-                rows={ablations.map((item) => [
-                  item,
-                  <span className="g-pending" key={`${item}-grasp`}>Pending</span>,
-                  <span className="g-pending" key={`${item}-robust`}>Pending</span>,
-                  "Not run",
-                ])}
-              />
-            </Panel>
-          </div>
-        )}
+        {/* FOOTER */}
 
         <footer className="g-footer">
-          <span>GRIT · Local research prototype · No cloud services</span>
-          <span>{status}</span>
+          <span>
+            GRIT v2 — Geometry-Guided Redundancy
+            and Intelligent Recovery
+          </span>
+
+          <span>
+            Robotic Grasping Research Platform
+          </span>
         </footer>
       </main>
     </div>
